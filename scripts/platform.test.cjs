@@ -7,7 +7,7 @@ test('platform-specific install locations are correct',()=>{
  assert.equal(defaultTarget('linux',{XDG_DATA_HOME:'/var/tmp/data'},'/home/test'),'/var/tmp/data/aide-codex-bridge');
 });
 test('dynamic-tool CLI gate accepts the introducing protocol and rejects silent older versions',()=>{
- for(const [output,want] of [['codex-cli 0.91.0',false],['codex-cli 0.92.0-alpha.3',false],['codex-cli 0.92.0-alpha.4',true],['codex-cli 0.92.0-beta.1',true],['codex-cli 0.92.0',true],['codex-cli 0.171.0-alpha.13',true],['codex-cli invalid',false]])assert.equal(dynamicToolsSupported(output),want,output);
+ for(const [output,want] of [['codex-cli 0.91.0',false],['codex-cli 0.92.0-alpha.3',false],['codex-cli 0.92.0-alpha.4',true],['codex-cli 0.92.0-beta.1',true],['codex-cli 0.92.0',true],['codex-cli 0.171.0-alpha.13',true],['codex-cli 0.171.0-alpha.13.2',true],['codex-cli 0.91.0-alpha.13.2',false],['codex-cli 0.171.0-alpha.13.',false],['codex-cli invalid',false]])assert.equal(dynamicToolsSupported(output),want,output);
  const launch={command:'/fixture/node',prefix:['/fixture/codex.js']};let invocation;
  const run=(command,args,options)=>{invocation={command,args,options};return {status:0,stdout:'codex-cli 0.92.0-alpha.4'};};
  assert.equal(assertDynamicToolSupport(launch,run),'0.92.0-alpha.4');
