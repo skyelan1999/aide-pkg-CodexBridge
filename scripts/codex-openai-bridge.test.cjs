@@ -56,6 +56,8 @@ test('text completion, isolated requests and tool history replay', async t => {
   assert.equal(f.instances.length, 2);
   assert.match(f.instances[1].input.input[0].text, /tool_call_id/);
   assert.equal(f.instances[0].thread.sandbox, 'read-only');
+  assert.match(f.instances[0].thread.baseInstructions, /permissions and approval decisions come from Aide/);
+  assert.match(f.instances[0].thread.baseInstructions, /matching tool results as execution history/);
   assert.equal(f.instances[0].thread.developerInstructions, 'be concise');
   assert.equal(f.instances[0].thread.config['mcp_servers.private_service.enabled'], false);
 });
