@@ -102,6 +102,7 @@ function start() {
   process.on('exit', () => { try { if (fs.readFileSync(pidFile,'utf8').trim() === String(process.pid)) fs.unlinkSync(pidFile); } catch {} });
   const c = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8'));
   const args = [path.join(root, 'runtime', 'bridge.cjs'), '--host', c.host, '--port', String(c.port), '--concurrency', String(c.concurrency), '--max-queue', String(c.maxQueue), '--queue-timeout-ms', String(c.queueTimeoutMs), '--key-file', ensureKey(root), '--codex', c.codex];
+  if (c.inferenceTimeoutMs != null) args.push('--inference-timeout-ms', String(c.inferenceTimeoutMs));
   if (c.proxy) args.push('--proxy', c.proxy);
   const child = spawn(process.execPath, args, { cwd: root, stdio: 'inherit', windowsHide: true });
   child.on('error', error => { console.error(error.message); process.exitCode = 1; });

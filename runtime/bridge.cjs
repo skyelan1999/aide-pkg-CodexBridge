@@ -234,7 +234,8 @@ function createServer(options) {
       if (controller.signal.aborted) return;
       rpc = options.rpcFactory ? options.rpcFactory() : new CodexRPC(options.codex, options.cwd, options.proxy);
       clients.add(rpc);
-      const timeout = new Promise((_, reject) => { timer = setTimeout(() => { reject(new BridgeError('Codex request timed out', 504)); controller.abort(); rpc.close(); }, options.timeout); });
+      const deadlineMs = req.method === 'POST' ? options.inferenceTimeout ?? options.timeout : options.timeout;
+      const timeout = new Promise((_, reject) => { timer = setTimeout(() => { reject(new BridgeError('Codex request timed out', 504)); controller.abort(); rpc.close(); }, deadlineMs); });
       const cancelled = new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(new BridgeError('Client disconnected')), { once: true }));
       if (req.method === 'GET' && url.pathname === '/v1/usage') {
         try {
@@ -256,7 +257,13 @@ function createServer(options) {
       if (body.stream) {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
         chunk({ role: 'assistant' });
-        heartbeat = setInterval(() => res.write(': keepalive\n\n'), 15000);
+        // Long-running inference may have no visible text before its first tool call.
+        // Send an empty delta for clients that only recognize JSON SSE activity.
+        // The hard deadline above also covers silent children and capacity retries.
+        heartbeat = setInterval(() => {
+          if (deadlineMs > options.timeout) chunk({});
+          else res.write(': keepalive\n\n');
+        }, options.heartbeatMs ?? 15000);
       }
       const run = async () => {
         for (let attempt = 0; ; attempt++) {
@@ -316,6 +323,7 @@ if (require.main === module) {
     if (!Number.isInteger(value) || value < min || value > max) throw new Error(`${name} must be an integer from ${min} to ${max}`);
     return value;
   };
+  const inferenceTimeout = integer('--inference-timeout-ms', 180000, 1000, 1800000);
   const maxConcurrent = integer('--concurrency', 10, 1, 32);
   const maxQueue = integer('--max-queue', 40, 0, 200);
   const queueTimeout = integer('--queue-timeout-ms', 45000, 1, 180000);
@@ -324,7 +332,7 @@ if (require.main === module) {
   if (proxy && !['http:', 'https:', 'socks5:', 'socks5h:'].includes(new URL(proxy).protocol)) throw new Error('Unsupported proxy URL protocol');
   if (!['127.0.0.1', '0.0.0.0'].includes(host)) throw new Error('--host must be 127.0.0.1 or 0.0.0.0');
   const isolatedCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-codex-bridge-'));
-  const server = createServer({ key, codex: option('--codex', 'codex'), proxy, cwd: isolatedCwd, timeout: 180000, maxBody: 8 * 1024 * 1024, maxConcurrent, maxQueue, queueTimeout });
+  const server = createServer({ key, codex: option('--codex', 'codex'), proxy, cwd: isolatedCwd, timeout: 180000, inferenceTimeout, maxBody: 8 * 1024 * 1024, maxConcurrent, maxQueue, queueTimeout });
   const cleanup = () => { fs.rmSync(isolatedCwd, {recursive:true,force:true}); };
   process.on('exit', cleanup);
   for (const signal of ['SIGINT','SIGTERM']) process.on(signal, () => { server.shutdown(); cleanup(); process.exit(0); });

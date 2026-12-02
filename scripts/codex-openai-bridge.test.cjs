@@ -209,3 +209,27 @@ test('deadline cancels capacity backoff without starting another child', async t
   await new Promise(resolve => setTimeout(resolve, 120));
   assert.equal(f.instances.length, 1);
 });
+
+test('configured inference deadline permits a long silent turn and emits empty streaming deltas', async t => {
+  const f = await fixture(t, 'hang', { timeout: 60, inferenceTimeout: 1000, heartbeatMs: 20 });
+  const response = await f.post({ ...body, stream: true });
+  const result = response.text();
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(f.instances[0].closed, false);
+  finish(f.instances[0], 'done');
+  const events = (await result).split('\n').filter(x => x.startsWith('data: {')).map(x => JSON.parse(x.slice(6)));
+  assert.ok(events.some(e => e.choices[0].finish_reason == null && Object.keys(e.choices[0].delta).length === 0));
+  assert.equal(events.filter(e => e.choices[0].delta.content).map(e => e.choices[0].delta.content).join(''), 'done');
+  assert.equal(events.at(-1).choices[0].finish_reason, 'stop');
+  assert.equal(f.instances[0].closed, true);
+});
+
+test('inference deadline still terminates a silent child and releases its slot', async t => {
+  const f = await fixture(t, 'hang', { maxConcurrent: 1, timeout: 2000, inferenceTimeout: 100 });
+  for (let i = 0; i < 2; i++) {
+    const response = await f.post(body);
+    assert.equal(response.status, 504);
+    assert.match((await response.json()).error.message, /timed out/);
+    assert.equal(f.instances[i].closed, true);
+  }
+});

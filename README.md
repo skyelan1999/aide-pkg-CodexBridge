@@ -40,6 +40,8 @@ macOS 打开包内的 **Codex Bridge Manager.app**；Linux 打开 **CodexBridgeM
 
 更新时先退出旧管理器，再使用新版。其他方式启动的桥接需由你先关闭一次；管理器不会擅自停止外部进程。关闭网页不会停止服务；在更多设置中退出管理器会停止其拥有的桥接。
 
+长推理任务可在宿主安装目录的 `config.json` 设置 `inferenceTimeoutMs`，重启桥接后生效。默认 180000 毫秒，支持 1000 至 1800000 毫秒。该时限从取得并发名额时开始，覆盖整次推理和容量重试。排队时限仍由 `queueTimeoutMs` 控制。
+
 ## English quick guide
 
 Extract the complete host archive and open `CodexBridgeManager.exe` on Windows, `Codex Bridge Manager.app` on macOS or `CodexBridgeManager` on Linux. The archive includes the matching plugin ZIP and the executable embeds the bridge payload. Installation does not fetch repository source. Node.js 18+ and a signed-in Codex CLI are prerequisites, not bundled dependencies.
