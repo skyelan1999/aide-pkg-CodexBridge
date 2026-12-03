@@ -44,7 +44,7 @@ function resolveLaunch(command, { platform = process.platform, env = process.env
   throw Error('Codex executable not found; install Codex CLI and configure its path');
 }
 function parseCodexVersion(output) {
-  const match = /^codex-cli\s+(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?\s*$/.exec(String(output || '').trim());
+  const match = /^codex-cli\s+(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+)(?:\.\d+)*)?\s*$/.exec(String(output || '').trim());
   if (!match) return null;
   return { version: match[0].replace(/^codex-cli\s+/, '').trim(), base: match.slice(1, 4).map(Number), channel: match[4] || '', stage: Number(match[5] || 0) };
 }

@@ -4,6 +4,7 @@
   "concurrency": 10,
   "maxQueue": 40,
   "queueTimeoutMs": 45000,
+  "inferenceTimeoutMs": 180000,
   "proxy": "",
   "codex": "codex"
 }
