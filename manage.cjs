@@ -110,6 +110,25 @@ function start() {
   process.on('SIGINT', () => child.kill('SIGINT'));
   process.on('SIGTERM', () => child.kill('SIGTERM'));
 }
+async function stop(target = root) {
+  const directory = path.resolve(target);
+  const config = JSON.parse(fs.readFileSync(path.join(directory, 'config.json'), 'utf8'));
+  const port = Number(config.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Invalid host bridge port');
+  const key = readInstalledKey(directory);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const response = await fetch('http://127.0.0.1:' + port + '/shutdown', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + key }, signal: controller.signal,
+    });
+    const result = await response.json();
+    if (response.status !== 202 || result?.closing !== true) throw Error('Bridge did not accept the local stop request');
+    console.log('Bridge graceful stop requested / 已请求平滑停止桥接。');
+  } catch {
+    throw Error('Could not request a graceful bridge stop; verify that the host bridge is running.');
+  } finally { clearTimeout(timer); }
+}
 function repairPermissions(target = root) {
   const directory = path.resolve(target);
   if (process.platform === 'win32') throw Error('Executable-bit repair is only needed on macOS/Linux / Windows 无需修复执行位');
@@ -140,12 +159,13 @@ if (require.main === module) {
     switch (process.argv[2]) {
       case 'install': install(process.argv[3] || defaultTarget()); break;
       case 'start': start(); break;
+      case 'stop': stop(process.argv[3] || root).catch(error => { console.error(error.message); process.exitCode = 1; }); break;
       case 'doctor': doctor(process.argv[3] === '--json'); break;
       case 'repair-permissions': repairPermissions(process.argv[3]); break;
       case 'uninstall': uninstall(process.argv[3]?.startsWith('--') ? undefined : process.argv[3], {keepLauncher:process.argv.includes('--keep-launcher')}); break;
       case 'key': console.log(readInstalledKey(process.argv[3])); break;
-      default: console.log('node manage.cjs install [target-directory] | start | doctor | key [target-directory] | uninstall [target-directory] | repair-permissions [package-directory]');
+      default: console.log('node manage.cjs install [target-directory] | start | stop [target-directory] | doctor | key [target-directory] | uninstall [target-directory] | repair-permissions [package-directory]');
     }
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
-module.exports = { install, defaultTarget, payload, readInstalledKey, keyHelp, uninstall, assertStopped, repairPermissions, doctor };
+module.exports = { install, defaultTarget, payload, readInstalledKey, keyHelp, uninstall, assertStopped, repairPermissions, doctor, stop };

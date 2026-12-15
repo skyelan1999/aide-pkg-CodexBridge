@@ -59,10 +59,13 @@ Default proxy is empty (inherits process environment). Set `proxy` in `config.js
 ```sh
 node manage.cjs doctor
 node manage.cjs start
+node manage.cjs stop
 node manage.cjs key
 ```
 
 `key` intentionally displays the local key in your terminal. Do not capture that command in shared logs. Generated files live outside Git and ZIP allowlists. On POSIX, generated key mode is 0600; Windows access relies on your user-profile ACLs. Stop the host service before upgrading/removing it. Removing the plugin from Aide does not stop a separately running host process.
+
+`stop` sends a fixed, authenticated request to the installed bridge over loopback. It does not print the bridge key. On Windows the native manager uses the same path and waits for the child process tree before reporting a completed stop.
 
 ## 获取 token / Get the local bridge key
 

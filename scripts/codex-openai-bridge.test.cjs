@@ -29,12 +29,16 @@ async function fixture(t, behavior = 'text', options = {}) {
               this.onEvent({ method: 'turn/completed', params: { turn: { status: behavior === 'failed' ? 'failed' : 'completed' } } });
             });
           }
-        }, close() { this.closed = true; }, send() {},
+        }, close() {
+          this.closed = true;
+          if (options.closeDelay && !this.closePromise) this.closePromise = new Promise(resolve => setTimeout(resolve, options.closeDelay));
+          return this.closePromise;
+        }, send() {},
       };
       instances.push(rpc); return rpc;
     } });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  t.after(() => server.shutdown());
   const url = 'http://127.0.0.1:' + server.address().port;
   const post = (body, signal) => fetch(url + '/v1/chat/completions', { method: 'POST', headers: { Authorization: 'Bearer test-key' }, body: JSON.stringify(body), signal });
   return { server, url, post, instances };
@@ -103,6 +107,35 @@ test('client disconnect kills child', async t => {
   const response = await f.post({ ...body, stream: true });
   await response.body.cancel();
   await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(f.instances[0].closed, true);
+});
+test('shutdown waits for active Codex child cleanup before returning', async t => {
+  const f = await fixture(t, 'hang', { timeout: 5000, closeDelay: 100 });
+  const pending = f.post(body).catch(() => null);
+  for (let i = 0; i < 200 && !f.instances.length; i++) await new Promise(resolve => setTimeout(resolve, 1));
+  assert.equal(f.instances.length, 1, 'request must own a Codex child before shutdown');
+  const started = Date.now();
+  await f.server.shutdown();
+  assert.ok(Date.now() - started >= 90, 'shutdown must await the child close promise');
+  await pending;
+  assert.equal(f.instances[0].closed, true);
+});
+test('shutdown endpoint is authenticated and waits for loopback stop completion', async t => {
+  const f = await fixture(t, 'hang', { timeout: 5000, closeDelay: 100 });
+  const pending = f.post(body).catch(() => null);
+  for (let i = 0; i < 200 && !f.instances.length; i++) await new Promise(resolve => setTimeout(resolve, 1));
+  assert.equal(f.instances.length, 1, 'request must own a Codex child before shutdown');
+  const unauthorized = await fetch(f.url + '/shutdown', { method: 'POST' });
+  assert.equal(unauthorized.status, 401);
+  const started = Date.now();
+  const response = await fetch(f.url + '/shutdown', { method: 'POST', headers: { Authorization: 'Bearer test-key' } });
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), { closing: true });
+  for (let i = 0; i < 200 && !f.instances[0].closePromise; i++) await new Promise(resolve => setTimeout(resolve, 1));
+  assert.ok(f.instances[0].closePromise, 'authenticated stop must request Codex child termination');
+  await f.server.shutdown();
+  assert.ok(Date.now() - started >= 90, 'shutdown must wait for child cleanup after acknowledging the stop');
+  await pending;
   assert.equal(f.instances[0].closed, true);
 });
 test('transient upstream retry can recover', async t => {

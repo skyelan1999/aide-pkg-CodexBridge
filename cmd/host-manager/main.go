@@ -555,6 +555,20 @@ func (m *manager) stop() error {
 		return nil
 	}
 	m.stopping = true
+	if runtime.GOOS == "windows" {
+		node := executable("node")
+		if node != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, node, filepath.Join(m.root, "manage.cjs"), "stop")
+			cmd.Dir = m.root
+			configureProcess(cmd)
+			cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+			if cmd.Run() == nil {
+				return nil
+			}
+		}
+	}
 	terminateProcess(m.child)
 	return nil
 }

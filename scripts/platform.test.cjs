@@ -1,6 +1,7 @@
 'use strict';
 const {test}=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const os=require('node:os');const path=require('node:path');
-const {resolveLaunch,dynamicToolsSupported,assertDynamicToolSupport}=require('../runtime/launch.cjs');const {createServer}=require('../runtime/bridge.cjs');const {defaultTarget}=require('../manage.cjs');
+const {spawn}=require('node:child_process');
+const {resolveLaunch,dynamicToolsSupported,assertDynamicToolSupport,terminate}=require('../runtime/launch.cjs');const {createServer}=require('../runtime/bridge.cjs');const {defaultTarget}=require('../manage.cjs');
 test('platform-specific install locations are correct',()=>{
  assert.equal(defaultTarget('win32',{LOCALAPPDATA:'C:\\Users\\Test\\AppData\\Local'},'C:\\Users\\Test'),'C:\\Users\\Test\\AppData\\Local\\aide-codex-bridge');
  assert.equal(defaultTarget('darwin',{},'/Users/test'),'/Users/test/Library/Application Support/aide-codex-bridge');
@@ -23,6 +24,14 @@ test('Windows npm shim resolves through Node, never through a shell',t=>{
  assert.deepEqual(resolveLaunch(shim,{platform:'win32'}),{command:process.execPath,prefix:[entry]});
  assert.throws(()=>resolveLaunch('codex\ncalc.exe'),/Invalid/);
 });
+test('child termination completes before its temporary working directory is removed',async t=>{
+ const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'bridge shutdown '));
+ const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{cwd,windowsHide:true,stdio:'ignore'});
+ t.after(async()=>{await terminate(child).catch(()=>{});if(fs.existsSync(cwd))fs.rmSync(cwd,{recursive:true,force:true});});
+ await terminate(child);
+ assert.ok(child.exitCode!==null||child.signalCode!==null,'child process must have exited');
+ assert.doesNotThrow(()=>fs.rmSync(cwd,{recursive:true,force:true}));
+});
 test('Windows npm shim stdio child completes JSON, SSE and dynamic tool handoff',async t=>{
  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'bridge 子进程 '));
  const shim=path.join(cwd,'codex.cmd');fs.writeFileSync(shim,'@echo off\r\n');
@@ -30,7 +39,7 @@ test('Windows npm shim stdio child completes JSON, SSE and dynamic tool handoff'
  fs.writeFileSync(fake,`if(process.argv.includes('--version')){console.log('codex-cli 0.92.0');process.exit(0)}const r=require('node:readline').createInterface({input:process.stdin});const send=v=>console.log(JSON.stringify(v));r.on('line',line=>{const m=JSON.parse(line);if(!m.id)return;let result={};if(m.method==='model/list')result={data:[{id:'fixture-model'}]};if(m.method==='config/read')result={config:{mcp_servers:{secret:{}}}};if(m.method==='thread/start'){if(m.params.sandbox!=='read-only'||m.params.config['mcp_servers.secret.enabled']!==false)process.exit(4);result={thread:{id:'fixture-thread'}}}send({id:m.id,result});if(m.method==='turn/start'){if(m.params.input[0].text.includes('CALL_LOOKUP'))send({id:999,method:'item/tool/call',params:{tool:'lookup',callId:'lookup-1',arguments:{q:'fixture'}}});else {send({method:'item/agentMessage/delta',params:{threadId:'fixture-thread',delta:'STDIO_OK'}});send({method:'turn/completed',params:{threadId:'fixture-thread',turn:{status:'completed'}}})}}});`);
  assert.deepEqual(resolveLaunch(shim,{platform:'win32'}),{command:process.execPath,prefix:[fake]});
  const server=createServer({key:'synthetic-only',codex:shim,cwd,timeout:8000,maxBody:8192,maxConcurrent:2});
- await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(async()=>{server.shutdown();await new Promise(r=>setTimeout(r,200));fs.rmSync(cwd,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(async()=>{await server.shutdown();fs.rmSync(cwd,{recursive:true,force:true});});
  const url='http://127.0.0.1:'+server.address().port;
  assert.equal((await(await fetch(url+'/health')).json()).service,'aide-codex-bridge');
  const post=body=>fetch(url+'/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer synthetic-only'},body:JSON.stringify({model:'fixture-model',messages:[{role:'user',content:'hello'}],...body})});

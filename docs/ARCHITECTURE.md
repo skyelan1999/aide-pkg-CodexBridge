@@ -41,6 +41,8 @@ The workbench detects a compatible local manager using metadata-only `/health`, 
 
 The manager's `/api/models` reads the owned installation's model key and configured local port, refuses redirects, bounds response size/count and returns model IDs only. No inference or provider write is performed. The plugin never returns credentials and ignores legacy secret settings. Tools omit local-only scheduling contracts because their effects include external host state and private storage; Aide therefore keeps conservative execution-domain exclusion. All host lifecycle requests remain fixed operations, without command/path injection or arbitrary destinations. Native setup retains explicit owner-only model-key access for the existing Aide provider UI.
 
+Windows manager stop invokes the installed `manage.cjs stop` helper, which posts to the bridge's authenticated loopback-only `/shutdown` route. The bridge acknowledges first, then stops accepting requests, terminates and waits for its Codex child tree, and only then permits the isolated inference workspace to be removed. The bridge key is read locally for this fixed operation and is never printed or returned. If the local request fails or times out, the manager retains its existing force-stop fallback. Unix signal shutdown follows the same awaited cleanup path.
+
 `marked()` recognizes directories whose settings were retained after uninstall; `installed()` additionally requires actual program files. Safe reinstall can use the marker without falsely enabling Start. Version identities, payload and download names derive from the manifest; see [version policy](VERSIONING.md).
 
 ## 0.3.2 five-action manager
