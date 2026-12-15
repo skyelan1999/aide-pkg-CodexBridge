@@ -101,7 +101,13 @@ class CodexRPC {
     this.send({ method: 'initialized', params: {} });
   }
   assertDynamicTools() { return assertDynamicToolSupport(this.launch); }
-  close() { if (this.closed) return; this.closed = true; terminate(this.child); this.fail(new BridgeError('Codex request closed')); }
+  close() {
+    if (this.closePromise) return this.closePromise;
+    this.closed = true;
+    this.fail(new BridgeError('Codex request closed'));
+    this.closePromise = Promise.resolve().then(() => terminate(this.child));
+    return this.closePromise;
+  }
 }
 
 function validate(body) {
@@ -210,10 +216,14 @@ async function complete(rpc, body, tools, onText) {
 function createServer(options) {
   const clients = new Set();
   const gate = new RequestGate(options.maxConcurrent ?? 10, options.maxQueue ?? 40, options.queueTimeout ?? 45000);
+  let shutdownPromise;
   const server = http.createServer(async (req, res) => {
     let rpc, timer, heartbeat, release;
     const controller = new AbortController();
-    const abort = () => { controller.abort(); rpc?.close(); };
+    const closeQuietly = client => {
+      try { Promise.resolve(client?.close()).catch(() => {}); } catch {}
+    };
+    const abort = () => { controller.abort(); closeQuietly(rpc); };
     res.on('close', abort);
     const json = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
     const sse = value => res.write('data: ' + JSON.stringify(value) + '\n\n');
@@ -223,7 +233,19 @@ function createServer(options) {
       const expected = Buffer.from('Bearer ' + options.key);
       if (given.length !== expected.length || !timingSafeEqual(given, expected)) return json(401, { error: { message: 'Invalid bridge key', type: 'authentication_error' } });
       const url = new URL(req.url, 'http://localhost');
-      if (!((req.method === 'GET' && ['/v1/models','/v1/usage'].includes(url.pathname)) || (req.method === 'POST' && url.pathname === '/v1/chat/completions'))) return json(404, { error: { message: 'Unknown endpoint' } });
+      if (req.method === 'POST' && url.pathname === '/shutdown') {
+        const address = req.socket.remoteAddress;
+        if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address)) return json(403, { error: { message: 'Shutdown is only available over loopback' } });
+        json(202, { closing: true });
+        res.once('finish', () => {
+          server.shutdown().catch(() => {
+            console.error('Codex Bridge could not stop its Codex child processes; its temporary workspace was retained.');
+            process.exitCode = 1;
+          });
+        });
+        return;
+      }
+      if (!((req.method === 'GET' && ['/v1/models','/v1/usage'].includes(url.pathname)) || (req.method === 'POST' && ['/v1/chat/completions','/shutdown'].includes(url.pathname)))) return json(404, { error: { message: 'Unknown endpoint' } });
       let body, tools;
       if (req.method === 'POST') {
         const chunks = []; let size = 0;
@@ -241,7 +263,7 @@ function createServer(options) {
       rpc = options.rpcFactory ? options.rpcFactory() : new CodexRPC(options.codex, options.cwd, options.proxy);
       clients.add(rpc);
       const deadlineMs = req.method === 'POST' ? options.inferenceTimeout ?? options.timeout : options.timeout;
-      const timeout = new Promise((_, reject) => { timer = setTimeout(() => { reject(new BridgeError('Codex request timed out', 504)); controller.abort(); rpc.close(); }, deadlineMs); });
+      const timeout = new Promise((_, reject) => { timer = setTimeout(() => { reject(new BridgeError('Codex request timed out', 504)); controller.abort(); closeQuietly(rpc); }, deadlineMs); });
       const cancelled = new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(new BridgeError('Client disconnected')), { once: true }));
       if (req.method === 'GET' && url.pathname === '/v1/usage') {
         try {
@@ -276,7 +298,9 @@ function createServer(options) {
           try { return await complete(rpc, body, tools, text => { if (body.stream) chunk({ content: text }); }); }
           catch (error) {
             if (!error.capacityRetry || attempt >= 2 || controller.signal.aborted) throw error;
-            clients.delete(rpc); rpc.close();
+            const retiring = rpc;
+            await retiring.close();
+            clients.delete(retiring);
             await new Promise((resolve, reject) => {
               const cleanup = () => controller.signal.removeEventListener('abort', stop);
               const stop = () => { clearTimeout(wait); cleanup(); reject(new BridgeError('Client disconnected')); };
@@ -304,13 +328,26 @@ function createServer(options) {
       }
     } finally {
       clearTimeout(timer); clearInterval(heartbeat);
-      if (rpc) { clients.delete(rpc); rpc.close(); }
+      if (rpc) {
+        try { await rpc.close(); clients.delete(rpc); } catch {}
+      }
       release?.();
     }
   });
   server.requestTimeout = 30000;
-  server.shutdown = () => { for (const rpc of clients) rpc.close(); server.closeAllConnections(); server.close(); };
-  server.on('close', () => { for (const rpc of clients) rpc.close(); });
+  server.shutdown = () => {
+    if (shutdownPromise) return shutdownPromise;
+    const closingClients = [...clients].map(async rpc => { await rpc.close(); clients.delete(rpc); });
+    const closingServer = server.listening ? new Promise((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve());
+    }) : Promise.resolve();
+    server.closeAllConnections();
+    shutdownPromise = Promise.allSettled([...closingClients, closingServer]).then(results => {
+      const failed = results.find(result => result.status === 'rejected');
+      if (failed) throw failed.reason;
+    });
+    return shutdownPromise;
+  };
   return server;
 }
 
@@ -341,7 +378,17 @@ if (require.main === module) {
   const server = createServer({ key, codex: option('--codex', 'codex'), proxy, cwd: isolatedCwd, timeout: 180000, inferenceTimeout, maxBody: 8 * 1024 * 1024, maxConcurrent, maxQueue, queueTimeout });
   const cleanup = () => { fs.rmSync(isolatedCwd, {recursive:true,force:true}); };
   process.on('exit', cleanup);
-  for (const signal of ['SIGINT','SIGTERM']) process.on(signal, () => { server.shutdown(); cleanup(); process.exit(0); });
+  let stopping = false;
+  for (const signal of ['SIGINT','SIGTERM']) process.on(signal, () => {
+    if (stopping) return;
+    stopping = true;
+    server.shutdown().then(() => {
+      try { cleanup(); } catch { console.error('Codex Bridge could not remove its temporary workspace.'); process.exitCode = 1; }
+    }).catch(() => {
+      console.error('Codex Bridge could not stop its Codex child processes; its temporary workspace was retained.');
+      process.exitCode = 1;
+    });
+  });
   server.on('error', error => { console.error(error.message); process.exitCode = 1; });
   server.listen(port, host, () => console.log(`aide Codex bridge: http://${host}:${port}/v1\nConcurrency: ${maxConcurrent}; queue: ${maxQueue}; wait: ${queueTimeout} ms\nAPI key file: ${keyFile}\nCtrl+C stops the bridge.`));
 }

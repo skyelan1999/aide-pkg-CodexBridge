@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -356,5 +357,94 @@ func TestExternalCustomPortBlocksMutation(t *testing.T) {
 	}
 	if e = m.stop(); e == nil {
 		t.Fatal("attempted external stop")
+	}
+}
+
+func TestWindowsStopUsesAuthenticatedGracefulBridgeShutdown(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows host-manager stop path")
+	}
+	node := executable("node")
+	if node == "" {
+		t.Skip("Node.js is required for the synthetic bridge stop fixture")
+	}
+	root := filepath.Join(t.TempDir(), "bridge host with spaces")
+	if e := os.MkdirAll(filepath.Join(root, "data"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.MkdirAll(filepath.Join(root, "runtime"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	_, testFile, _, _ := runtime.Caller(0)
+	repo := filepath.Clean(filepath.Join(filepath.Dir(testFile), "..", ".."))
+	for _, name := range []string{"manage.cjs", "runtime/launch.cjs"} {
+		b, e := os.ReadFile(filepath.Join(repo, name))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = os.WriteFile(filepath.Join(root, name), b, 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	key := strings.Repeat("b", 64)
+	if e := os.WriteFile(filepath.Join(root, ".aide-codex-bridge"), []byte("fixture\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(filepath.Join(root, "data", "bridge.key"), []byte(key+"\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	listener, e := net.Listen("tcp", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	authenticated := make(chan struct{}, 1)
+	var child *exec.Cmd
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/shutdown" || r.Header.Get("Authorization") != "Bearer "+key {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		authenticated <- struct{}{}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"closing":true}`)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		go func() { time.Sleep(50 * time.Millisecond); _ = child.Process.Kill() }()
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	config := fmt.Sprintf(`{"port":%d}`, listener.Addr().(*net.TCPAddr).Port)
+	if e := os.WriteFile(filepath.Join(root, "config.json"), []byte(config), 0600); e != nil {
+		t.Fatal(e)
+	}
+	child = exec.Command(node, "-e", "setInterval(()=>{},1000)")
+	child.Dir = root
+	configureProcess(child)
+	if e := child.Start(); e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() {
+		if child.ProcessState == nil {
+			terminateProcess(child)
+			_ = child.Wait()
+		}
+	})
+	m := &manager{root: root, child: child}
+	if e := m.stop(); e != nil {
+		t.Fatal(e)
+	}
+	select {
+	case <-authenticated:
+	case <-time.After(time.Second):
+		t.Fatal("stop did not send the authenticated local shutdown request")
+	}
+	done := make(chan error, 1)
+	go func() { done <- child.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("synthetic bridge child did not exit")
 	}
 }

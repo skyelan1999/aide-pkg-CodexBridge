@@ -3,7 +3,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const http = require('node:http');
+const { spawn, spawnSync } = require('node:child_process');
 const bundle = process.env.BRIDGE_BUNDLE_DIR || path.resolve(__dirname, '..', 'dist', 'stage');
 if (!bundle) throw new Error('Set BRIDGE_BUNDLE_DIR to the generated package staging directory');
 const manager = path.join(bundle, 'manage.cjs');
@@ -32,6 +33,35 @@ test('refuse to overwrite unrelated nonempty directory', () => {
   fs.writeFileSync(path.join(other, 'keep'), 'original');
   assert.notEqual(execute('install', other).status, 0);
   assert.equal(fs.readFileSync(path.join(other, 'keep'), 'utf8'), 'original');
+});
+test('manage stop requests authenticated loopback shutdown without printing the bridge key', async t => {
+  const install = fs.mkdtempSync(path.join(state, 'bridge stop install-'));
+  const installed = execute('install', install);
+  assert.equal(installed.status, 0, installed.stderr);
+  const key = fs.readFileSync(path.join(install, 'data', 'bridge.key'), 'utf8').trim();
+  const configPath = path.join(install, 'config.json');
+  const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  let authenticated = false;
+  const server = http.createServer((request, response) => {
+    authenticated = request.method === 'POST' && request.url === '/shutdown' && request.headers.authorization === 'Bearer ' + key;
+    response.writeHead(authenticated ? 202 : 401, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify(authenticated ? { closing: true } : { error: 'unauthorized' }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  config.port = server.address().port;
+  fs.writeFileSync(configPath, JSON.stringify(config));
+  const child = spawn(process.execPath, [manager, 'stop', install], { stdio: 'ignore', windowsHide: true });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await new Promise(resolve => server.close(resolve));
+  });
+  const result = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { child.kill(); reject(Error('manage stop timed out')); }, 5000);
+    child.once('error', error => { clearTimeout(timer); reject(error); });
+    child.once('exit', (code, signal) => { clearTimeout(timer); resolve({ code, signal }); });
+  });
+  assert.deepEqual(result, { code: 0, signal: null });
+  assert.equal(authenticated, true);
 });
 test('plugin settings are non-secret and guided tools use bounded local URLs', async () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(bundle, 'manifest.json')));

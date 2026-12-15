@@ -74,18 +74,63 @@ function assertDynamicToolSupport(launch, run = spawnSync) {
   }
   return parsed.version;
 }
-function terminate(child) {
-  if (!child?.pid) return;
+function hasExited(child) { return !!child && (child.exitCode !== null || child.signalCode !== null); }
+function waitForSpawn(child, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    if (child.pid || hasExited(child)) return resolve();
+    let timer;
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.removeListener('spawn', done);
+      child.removeListener('error', done);
+    };
+    const done = () => { cleanup(); resolve(); };
+    child.once('spawn', done);
+    child.once('error', done);
+    timer = setTimeout(() => { cleanup(); reject(Error('Timed out waiting for child process to start')); }, timeoutMs);
+    if (child.pid || hasExited(child)) done();
+  });
+}
+function waitForExit(child, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    if (hasExited(child)) return resolve();
+    let timer;
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.removeListener('exit', onExit);
+      child.removeListener('error', onError);
+    };
+    const onExit = () => { cleanup(); resolve(); };
+    const onError = error => { cleanup(); reject(error); };
+    child.once('exit', onExit);
+    child.once('error', onError);
+    timer = setTimeout(() => { cleanup(); reject(Error('Timed out waiting for child process to exit')); }, timeoutMs);
+    if (hasExited(child)) onExit();
+  });
+}
+async function terminate(child) {
+  if (!child || hasExited(child)) return;
+  if (!child.pid) await waitForSpawn(child, 10000);
+  if (!child.pid || hasExited(child)) return;
   if (process.platform === 'win32') {
     const { spawn } = require('node:child_process');
     const systemRoot = process.env.SystemRoot || 'C:\\Windows';
-    const killer = spawn(path.join(systemRoot, 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-    killer.on('error', () => child.kill());
-  } else {
-    try { process.kill(-child.pid, 'SIGTERM'); } catch { child.kill(); }
-    const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }, 1500);
-    timer.unref();
-    child.once('exit', () => clearTimeout(timer));
+    let killer;
+    try {
+      killer = spawn(path.join(systemRoot, 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      await waitForExit(killer, 10000);
+    } catch {
+      try { killer?.kill(); } catch {}
+    }
+    if (hasExited(child)) return;
+    try { await waitForExit(child, 5000); return; } catch {}
+    try { child.kill(); } catch {}
+    await waitForExit(child, 5000);
+    return;
   }
+  try { process.kill(-child.pid, 'SIGTERM'); } catch { try { child.kill(); } catch {} }
+  try { await waitForExit(child, 1500); return; } catch {}
+  try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill(); } catch {} }
+  await waitForExit(child, 5000);
 }
 module.exports = { resolveLaunch, dynamicToolsSupported, assertDynamicToolSupport, terminate };

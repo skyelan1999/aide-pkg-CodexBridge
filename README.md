@@ -1,6 +1,6 @@
 Version 0.4.1+ requires Aide provider-account-quota-v1 support (a capable source build, or a compatible future release; marketplace release floor RC2). Older hosts must keep 0.4.0. The local bridge host must support /v1/usage (0.3.0+). Aide dynamic tools require Codex CLI 0.92.0 or newer; 0.4.2 reports an explicit upgrade error for older CLIs instead of silently returning text.
 
-# Codex Bridge 0.4.0 — Aide 内管理 / In-plugin management
+# Codex Bridge 0.4.4 — Aide 内管理 / In-plugin management
 
 新版 Aide 启动器支持 `host.component.codex-bridge` 时，打开插件即可操作 **安装、启动、停止、卸载、生成密钥**。不用另下 EXE，不用打开独立管理器网页，不用填写管理连接码。宿主组件随 Aide 镜像提供，启动器校验后自动运行；安装桥接仍由你点击“安装”执行。
 
@@ -14,13 +14,13 @@ On Aide builds advertising `host.component.codex-bridge`, use the five controls 
 
 # Codex Bridge · Codex 模型桥接
 
-独立 Aide 插件与本机桥接程序，支持 Windows、macOS、Linux。当前公开预览版 **0.3.4**；实际发布状态以[Release](https://github.com/skyelan1999/aide-pkg-CodexBridge/releases)为准。
+独立 Aide 插件与本机桥接程序，支持 Windows、macOS、Linux。当前源码候选为 **0.4.4**；公开发布状态以[Release](https://github.com/skyelan1999/aide-pkg-CodexBridge/releases)为准。
 
 ## Windows：解压后直接打开
 
 下载对应系统/架构的宿主安装包，**完整解压**，双击 **CodexBridgeManager.exe**。不要在 ZIP 内直接运行。
 
-安装包已包含宿主管理器、内嵌桥接程序，以及同版 `codex-bridge-0.3.4.zip` 插件包；无需克隆仓库或另找源码。需要插件工作台时，将这个插件 ZIP 导入 Aide 即可。宿主安装不下载仓库、不使用 PowerShell。
+安装包已包含宿主管理器、内嵌桥接程序，以及同版 `codex-bridge-0.4.4.zip` 插件包；无需克隆仓库或另找源码。需要插件工作台时，将这个插件 ZIP 导入 Aide 即可。宿主安装不下载仓库、不使用 PowerShell。
 
 macOS 打开包内的 **Codex Bridge Manager.app**；Linux 打开 **CodexBridgeManager**。运行桥接需要本机已有 **Node.js 18+** 和已登录的 **Codex CLI**；这两个第三方依赖及账号凭据不包含在发行包中，也不会被静默安装或修改。
 
@@ -30,7 +30,7 @@ macOS 打开包内的 **Codex Bridge Manager.app**；Linux 打开 **CodexBridgeM
 | --- | --- |
 | 安装 | 从内嵌程序包安装或更新桥接，保留配置和已有密钥 |
 | 启动 | 启动本机桥接 |
-| 停止 | 停止管理器启动的桥接 |
+| 停止 | 通过仅限 loopback 且需密钥认证的请求平滑停止桥接，并等待子进程退出 |
 | 卸载 | 移除桥接程序，保留配置、密钥和独立管理器，便于重新安装 |
 | 生成密钥 | 已有密钥时直接复制并复用；不会轮换或让现有模型配置失效 |
 
@@ -38,7 +38,7 @@ macOS 打开包内的 **Codex Bridge Manager.app**；Linux 打开 **CodexBridgeM
 
 本机五个操作不需要先配对。只有需要从 Aide 插件远程控制宿主、读模型目录或查看额度时，才打开管理器 **更多设置**，生成两分钟有效的一次性连接码，填入插件工作台。连接码与模型 API 密钥各有用途，长期管理凭据不需要手工填写。诊断、启动器修复和撤销连接也收在更多设置中。
 
-更新时先退出旧管理器，再使用新版。其他方式启动的桥接需由你先关闭一次；管理器不会擅自停止外部进程。关闭网页不会停止服务；在更多设置中退出管理器会停止其拥有的桥接。
+更新时先退出旧管理器，再使用新版。其他方式启动的桥接需由你先关闭一次；管理器不会擅自停止外部进程。关闭网页不会停止服务；在更多设置中退出管理器会通过同一条认证停止路径关闭其拥有的桥接，等待 Codex 子进程结束后再清理临时工作目录。
 
 长推理任务可在宿主安装目录的 `config.json` 设置 `inferenceTimeoutMs`，重启桥接后生效。默认 180000 毫秒，支持 1000 至 1800000 毫秒。该时限从取得并发名额时开始，覆盖整次推理和容量重试。排队时限仍由 `queueTimeoutMs` 控制。
 
@@ -46,7 +46,7 @@ macOS 打开包内的 **Codex Bridge Manager.app**；Linux 打开 **CodexBridgeM
 
 Extract the complete host archive and open `CodexBridgeManager.exe` on Windows, `Codex Bridge Manager.app` on macOS or `CodexBridgeManager` on Linux. The archive includes the matching plugin ZIP and the executable embeds the bridge payload. Installation does not fetch repository source. Node.js 18+ and a signed-in Codex CLI are prerequisites, not bundled dependencies.
 
-The main window has five actions only: **Install, Start, Stop, Uninstall, Generate key**. Existing configuration and keys survive updates/uninstall; key generation reuses an existing key. Add the displayed API URL/key to Aide's encrypted provider settings. A model catalog does not prove inference entitlement.
+The main window has five actions only: **Install, Start, Stop, Uninstall, Generate key**. Stop uses an authenticated loopback request and waits for child-process cleanup. Existing configuration and keys survive updates/uninstall; key generation reuses an existing key. Add the displayed API URL/key to Aide's encrypted provider settings. A model catalog does not prove inference entitlement.
 
 Local management needs no pairing. Optional plugin controls and quota access use a one-time connection code under **More settings**. Diagnostic and client-administration controls are secondary. Update the plugin and manager together; older terminal-launched bridges must be stopped by their owner first.
 

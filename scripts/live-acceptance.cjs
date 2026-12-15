@@ -27,5 +27,5 @@ const {createServer}=require('../runtime/bridge.cjs');
 
  }
  fs.mkdirSync('.agent-state',{recursive:true});fs.writeFileSync('.agent-state/live-acceptance.json',JSON.stringify(receipt,null,2)+'\n');
- }finally{server.shutdown();fs.rmSync(cwd,{recursive:true,force:true});}
+ }finally{await server.shutdown();fs.rmSync(cwd,{recursive:true,force:true});}
 })().catch(e=>{console.error(e.message);process.exitCode=1});
