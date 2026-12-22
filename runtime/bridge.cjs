@@ -16,6 +16,21 @@ class BridgeError extends Error {
   constructor(message, status = 502) { super(message); this.status = status; }
 }
 
+// Codex reports input (including cached input) and output (including reasoning)
+// for the ephemeral thread. Omit incomplete counters so Aide can estimate them.
+function completionUsage(value) {
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  if (!value || !count(value.inputTokens) || value.inputTokens === 0 ||
+      !count(value.outputTokens) || !count(value.totalTokens) ||
+      value.totalTokens !== value.inputTokens + value.outputTokens) return undefined;
+  const usage = { prompt_tokens: value.inputTokens, completion_tokens: value.outputTokens, total_tokens: value.totalTokens };
+  if (count(value.cachedInputTokens) && value.cachedInputTokens <= value.inputTokens)
+    usage.prompt_tokens_details = { cached_tokens: value.cachedInputTokens };
+  if (count(value.reasoningOutputTokens) && value.reasoningOutputTokens <= value.outputTokens)
+    usage.completion_tokens_details = { reasoning_tokens: value.reasoningOutputTokens };
+  return usage;
+}
+
 class RequestGate {
   constructor(limit, maxQueue, waitMs) {
     this.limit = limit; this.maxQueue = maxQueue; this.waitMs = waitMs;
@@ -177,7 +192,11 @@ async function complete(rpc, body, tools, onText) {
     developerInstructions: instructions + (jsonObject ? '\nReturn the final answer as a valid JSON object only, without Markdown fences or commentary.' : ''),
   });
   return new Promise((resolve, reject) => {
-    let text = '';
+    let text = '', usage, handoff, handoffTimer;
+    const finishHandoff = () => {
+      clearTimeout(handoffTimer);
+      if (handoff) resolve({ ...handoff, ...(usage ? { usage } : {}) });
+    };
     rpc.onEvent = msg => {
       const p = msg.params || {};
       if (p.threadId && p.threadId !== thread.id) return;
@@ -187,25 +206,43 @@ async function complete(rpc, body, tools, onText) {
         const passive = ['reasoning', 'agentMessage', 'userMessage', 'plan', 'dynamicToolCall', 'contextCompaction'];
         if (!passive.includes(p.item?.type)) return reject(new BridgeError('Native Codex tools are disabled for Aide requests'));
       }
-      if (msg.method === 'bridge/error') return reject(msg.error);
+      if (msg.method === 'thread/tokenUsage/updated') {
+        usage = completionUsage(p.tokenUsage?.total) || usage;
+        return;
+      }
+      if (msg.method === 'bridge/error') {
+        if (handoff) return finishHandoff();
+        return reject(msg.error);
+      }
       if (msg.method === 'error' && !p.willRetry) {
         const error = new BridgeError('Codex: ' + (p.error?.message || 'upstream error'));
         error.capacityRetry = !text && /selected model is at capacity/i.test(error.message);
         return reject(error);
       }
       if (msg.method === 'item/agentMessage/delta') {
+        if (handoff) return;
         if (typeof p.delta !== 'string' || Buffer.byteLength(text) + Buffer.byteLength(p.delta) > 4 * 1024 * 1024) return reject(new BridgeError('Codex output too large or invalid'));
         text += p.delta; onText(p.delta);
       }
       if (msg.method === 'item/tool/call' && msg.id != null) {
         if (!tools.some(t => t.name === p.tool)) return reject(new BridgeError('Unknown dynamic tool requested'));
-        return resolve({ text, toolCalls: [{ id: p.callId, type: 'function', function: { name: p.tool, arguments: JSON.stringify(p.arguments) } }] });
+        if (handoff) return reject(new BridgeError('Unexpected additional dynamic tool request'));
+        handoff = { text, toolCalls: [{ id: p.callId, type: 'function', function: { name: p.tool, arguments: JSON.stringify(p.arguments) } }] };
+        if (!p.threadId || !p.turnId) { usage = undefined; return finishHandoff(); }
+        // Interrupt the pending Codex tool call. Codex emits its usage when the
+        // turn stops; Aide remains responsible for executing the tool.
+        usage = undefined;
+        handoffTimer = setTimeout(finishHandoff, 1500);
+        try { Promise.resolve(rpc.call('turn/interrupt', { threadId: p.threadId, turnId: p.turnId })).catch(finishHandoff); }
+        catch { finishHandoff(); }
+        return;
       }
       if (msg.id != null && msg.method) {
         rpc.send({ id: msg.id, error: { code: -32601, message: 'Interactive requests are not supported by aide bridge' } });
         return reject(new BridgeError('Codex requested unsupported interaction: ' + msg.method));
       }
       if (msg.method === 'turn/completed') {
+        if (handoff) return finishHandoff();
         if (p.turn?.status !== 'completed') reject(new BridgeError('Codex turn did not complete: ' + (p.turn?.error?.message || p.turn?.status)));
         else {
           if (jsonObject) {
@@ -214,7 +251,7 @@ async function complete(rpc, body, tools, onText) {
               if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
             } catch { return reject(new BridgeError('Codex did not return a valid JSON object')); }
           }
-          resolve({ text, toolCalls: [] });
+          resolve({ text, toolCalls: [], ...(usage ? { usage } : {}) });
         }
       }
     };
@@ -331,8 +368,11 @@ function createServer(options) {
       const finish = result.toolCalls.length ? 'tool_calls' : 'stop';
       if (body.stream) {
         if (result.toolCalls.length) chunk({ tool_calls: result.toolCalls.map((t, index) => ({ index, ...t })) });
-        chunk({}, finish); res.end('data: [DONE]\n\n');
-      } else json(200, { ...base, object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: result.text || null, ...(result.toolCalls.length ? { tool_calls: result.toolCalls } : {}) }, finish_reason: finish }] });
+        chunk({}, finish);
+        if (body.stream_options?.include_usage && result.usage)
+          sse({ ...base, object: 'chat.completion.chunk', choices: [], usage: result.usage });
+        res.end('data: [DONE]\n\n');
+      } else json(200, { ...base, object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: result.text || null, ...(result.toolCalls.length ? { tool_calls: result.toolCalls } : {}) }, finish_reason: finish }], ...(result.usage ? { usage: result.usage } : {}) });
     } catch (error) {
       if (!res.destroyed && !res.writableEnded) {
         if (error.status === 429 && !res.headersSent) res.setHeader('Retry-After', '5');
