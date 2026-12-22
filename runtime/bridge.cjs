@@ -150,7 +150,15 @@ async function complete(rpc, body, tools, onText) {
     effort = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].find(e => supported.includes(e)) || 'low';
   }
   const settings = await rpc.call('config/read', { includeLayers: false });
-  const config = { 'features.shell_tool': false, 'features.plugins': false, 'features.recommended_plugins': false, web_search: 'disabled' };
+  // Aide owns all execution. Codex must only request the advertised dynamic tools.
+  const config = {
+    'features.shell_tool': false, 'features.unified_exec': false,
+    'features.code_mode': false, 'features.code_mode_host': false,
+    'features.code_mode_only': false, 'features.view_image': false,
+    'features.image_generation': false, 'features.apps': false,
+    'features.multi_agent': false, 'features.plugins': false,
+    'features.recommended_plugins': false, web_search: 'disabled',
+  };
   // Do not inherit the desktop user's MCP services into a model adapter.
   for (const name of Object.keys(settings?.config?.mcp_servers || {})) config[`mcp_servers.${name}.enabled`] = false;
   const instructions = body.messages.filter(m => ['system', 'developer'].includes(m.role)).map(m => m.content || '').join('\n\n');
@@ -173,6 +181,12 @@ async function complete(rpc, body, tools, onText) {
     rpc.onEvent = msg => {
       const p = msg.params || {};
       if (p.threadId && p.threadId !== thread.id) return;
+      // Fail closed if a Codex version starts a native tool despite the flags.
+      // Dynamic tool calls are handed back to Aide through item/tool/call below.
+      if (msg.method === 'item/started' || msg.method === 'item/completed') {
+        const passive = ['reasoning', 'agentMessage', 'userMessage', 'plan', 'dynamicToolCall', 'contextCompaction'];
+        if (!passive.includes(p.item?.type)) return reject(new BridgeError('Native Codex tools are disabled for Aide requests'));
+      }
       if (msg.method === 'bridge/error') return reject(msg.error);
       if (msg.method === 'error' && !p.willRetry) {
         const error = new BridgeError('Codex: ' + (p.error?.message || 'upstream error'));
