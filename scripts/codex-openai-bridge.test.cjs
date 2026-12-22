@@ -17,6 +17,7 @@ async function fixture(t, behavior = 'text', options = {}) {
             this.input = params;
             setImmediate(() => {
               if (behavior === 'hang') return;
+              if (behavior === 'native') this.onEvent({ method: 'item/started', params: { item: { type: options.nativeKind || 'commandExecution' } } });
               if (behavior === 'crash') return this.onEvent({ method: 'bridge/error', error: new Error('child died') });
               if (behavior === 'tool') return this.onEvent({ id: 100, method: 'item/tool/call', params: { tool: 'lookup', callId: 'call-1', arguments: { q: '中文' } } });
               if (behavior === 'retry') this.onEvent({ method: 'error', params: { willRetry: true, error: { message: 'Reconnecting' } } });
@@ -103,10 +104,13 @@ for (const behavior of ['crash', 'failed', 'hang']) test('cleans child on ' + be
   assert.equal(f.instances[0].closed, true);
 });
 test('client disconnect kills child', async t => {
-  const f = await fixture(t, 'hang');
+  const f = await fixture(t, 'hang', { timeout: 5000 });
   const response = await f.post({ ...body, stream: true });
   await response.body.cancel();
-  await new Promise(resolve => setTimeout(resolve, 25));
+  // Socket close notification is asynchronous, especially under parallel CI load.
+  for (let i = 0; i < 200 && !f.instances[0].closed; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
   assert.equal(f.instances[0].closed, true);
 });
 test('shutdown waits for active Codex child cleanup before returning', async t => {
@@ -266,5 +270,26 @@ test('inference deadline still terminates a silent child and releases its slot',
     assert.equal(response.status, 504);
     assert.match((await response.json()).error.message, /timed out/);
     assert.equal(f.instances[i].closed, true);
+  }
+});
+
+
+test('bridge disables native Codex execution surfaces while keeping Aide tools', async t => {
+  const f = await fixture(t);
+  const request = { ...body, tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }] };
+  await f.post(request);
+  const config = f.instances[0].thread.config;
+  for (const feature of ['shell_tool', 'unified_exec', 'code_mode', 'code_mode_host', 'code_mode_only', 'view_image', 'image_generation', 'apps', 'multi_agent']) {
+    assert.equal(config['features.' + feature], false, feature + ' must be disabled');
+  }
+  assert.equal(f.instances[0].thread.dynamicTools[0].name, 'lookup');
+});
+
+test('unexpected native execution items fail closed', async t => {
+  for (const nativeKind of ['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'imageView', 'codeMode']) {
+    const f = await fixture(t, 'native', { nativeKind });
+    const response = await f.post(body);
+    assert.equal(response.status, 502, nativeKind);
+    assert.match((await response.json()).error.message, /native Codex tools/i);
   }
 });

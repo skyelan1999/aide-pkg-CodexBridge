@@ -50,3 +50,11 @@ Windows manager stop invokes the installed `manage.cjs stop` helper, which posts
 The native owner page exposes five primary operations: install, start, stop, uninstall and generate/copy key. Local operations no longer require plugin pairing. Pairing/client revocation, diagnostics and repair remain under More settings and preserve the existing scoped-client contract. The owner-only POST `/api/key` accepts an empty object, reuses existing keys, and generates a missing key only while the host is stopped. Client grants cannot call it. No secret is exposed as a model-tool result. Status refresh is separate from action feedback, so errors remain visible.
 
 Every native archive now includes the exact matching plugin ZIP, the embedded-payload manager executable and a platform-specific first-open guide. Installation remains local extraction, with no repository or package fetch. Node/Codex prerequisites are still external and are explicitly distinguished from the bundled bridge program.
+
+## 0.4.5 Aide tool isolation
+
+The adapter disables native Codex execution surfaces, including code mode, shell,
+image viewing, apps and multi-agent tools. Aide remains responsible for executing
+advertised dynamic functions and reviewing their permissions. Unexpected native
+item events fail the request instead of being silently ignored. Passive message
+and reasoning events and advertised dynamic tool calls remain supported.
