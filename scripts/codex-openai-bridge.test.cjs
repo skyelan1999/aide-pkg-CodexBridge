@@ -13,13 +13,22 @@ async function fixture(t, behavior = 'text', options = {}) {
           if (method === 'config/read') return { config: { mcp_servers: { private_service: {} } } };
           if (method === 'model/list') return { data: [{ id: 'available-model', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] }] };
           if (method === 'thread/start') { this.thread = params; return { thread: { id: 'isolated-' + instances.length } }; }
+          if (method === 'turn/interrupt' && behavior === 'tool_usage') {
+            this.interrupt = params;
+            setImmediate(() => {
+              this.onEvent({ method: 'thread/tokenUsage/updated', params: { threadId: params.threadId, tokenUsage: { total: { inputTokens: 100, outputTokens: 20, totalTokens: 120, cachedInputTokens: 30, reasoningOutputTokens: 8 } } } });
+              this.onEvent({ method: 'turn/completed', params: { threadId: params.threadId, turn: { status: 'interrupted' } } });
+            });
+            return {};
+          }
           if (method === 'turn/start') {
             this.input = params;
             setImmediate(() => {
               if (behavior === 'hang') return;
               if (behavior === 'native') this.onEvent({ method: 'item/started', params: { item: { type: options.nativeKind || 'commandExecution' } } });
               if (behavior === 'crash') return this.onEvent({ method: 'bridge/error', error: new Error('child died') });
-              if (behavior === 'tool') return this.onEvent({ id: 100, method: 'item/tool/call', params: { tool: 'lookup', callId: 'call-1', arguments: { q: '中文' } } });
+              if (behavior === 'tool' || behavior === 'tool_usage') return this.onEvent({ id: 100, method: 'item/tool/call', params: { threadId: behavior === 'tool_usage' ? this.threadId || 'isolated-' + instances.length : undefined, turnId: behavior === 'tool_usage' ? 'turn-1' : undefined, tool: 'lookup', callId: 'call-1', arguments: { q: '中文' } } });
+              if (behavior === 'usage' || behavior === 'invalid_usage') this.onEvent({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { inputTokens: 100, outputTokens: 20, totalTokens: behavior === 'usage' ? 120 : 999, cachedInputTokens: 30, reasoningOutputTokens: 8 } } } });
               if (behavior === 'retry') this.onEvent({ method: 'error', params: { willRetry: true, error: { message: 'Reconnecting' } } });
               if (behavior === 'capacity_always' || (behavior === 'capacity_once' && instances.indexOf(rpc) === 0)) return this.onEvent({ method: 'error', params: { willRetry: false, error: { message: 'Selected model is at capacity. Please try a different model.' } } });
               if (behavior === 'partial_capacity') {
@@ -71,6 +80,32 @@ test('SSE emits chunks, terminal reason and DONE', async t => {
   const response = await f.post({ ...body, stream: true });
   const stream = await response.text();
   assert.match(stream, /你好/); assert.match(stream, /"finish_reason":"stop"/); assert.match(stream, /data: \[DONE\]/);
+});
+test('Codex usage is returned for text in JSON and requested SSE tails', async t => {
+  const f = await fixture(t, 'usage');
+  const expected = { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120,
+    prompt_tokens_details: { cached_tokens: 30 }, completion_tokens_details: { reasoning_tokens: 8 } };
+  assert.deepEqual((await (await f.post(body)).json()).usage, expected);
+  const stream = await (await f.post({ ...body, stream: true, stream_options: { include_usage: true } })).text();
+  const chunks = stream.split('\n').filter(x => x.startsWith('data: {')).map(x => JSON.parse(x.slice(6)));
+  assert.deepEqual(chunks.at(-1).usage, expected);
+  assert.deepEqual(chunks.at(-1).choices, []);
+  assert.doesNotMatch(await (await f.post({ ...body, stream: true })).text(), /"usage":/);
+});
+test('tool handoff interrupts Codex and includes reported usage', async t => {
+  const f = await fixture(t, 'tool_usage');
+  const request = { ...body, tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }] };
+  const response = await (await f.post(request)).json();
+  assert.equal(response.choices[0].finish_reason, 'tool_calls');
+  assert.equal(response.usage.total_tokens, 120);
+  assert.deepEqual(f.instances[0].interrupt, { threadId: 'isolated-1', turnId: 'turn-1' });
+  const stream = await (await f.post({ ...request, stream: true, stream_options: { include_usage: true } })).text();
+  assert.match(stream, /"total_tokens":120/);
+  assert.match(stream, /"finish_reason":"tool_calls"/);
+});
+test('invalid Codex counters are omitted for Aide to estimate', async t => {
+  const f = await fixture(t, 'invalid_usage');
+  assert.equal((await (await f.post(body)).json()).usage, undefined);
 });
 test('dynamic tools are returned for aide execution in JSON and SSE', async t => {
   const f = await fixture(t, 'tool');

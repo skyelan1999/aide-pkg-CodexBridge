@@ -1,6 +1,6 @@
 Version 0.4.1+ requires Aide provider-account-quota-v1 support (a capable source build, or a compatible future release; marketplace release floor RC2). Older hosts must keep 0.4.0. The local bridge host must support /v1/usage (0.3.0+). Aide dynamic tools require Codex CLI 0.92.0 or newer; 0.4.2 reports an explicit upgrade error for older CLIs instead of silently returning text.
 
-# Codex Bridge 0.4.5 — Aide 内管理 / In-plugin management
+# Codex Bridge 0.4.6 — Aide 内管理 / In-plugin management
 
 新版 Aide 启动器支持 `host.component.codex-bridge` 时，打开插件即可操作 **安装、启动、停止、卸载、生成密钥**。不用另下 EXE，不用打开独立管理器网页，不用填写管理连接码。宿主组件随 Aide 镜像提供，启动器校验后自动运行；安装桥接仍由你点击“安装”执行。
 
@@ -14,13 +14,13 @@ On Aide builds advertising `host.component.codex-bridge`, use the five controls 
 
 # Codex Bridge · Codex 模型桥接
 
-独立 Aide 插件与本机桥接程序，支持 Windows、macOS、Linux。当前源码候选为 **0.4.5**；公开发布状态以[Release](https://github.com/skyelan1999/aide-pkg-CodexBridge/releases)为准。
+独立 Aide 插件与本机桥接程序，支持 Windows、macOS、Linux。当前源码候选为 **0.4.6**；公开发布状态以[Release](https://github.com/skyelan1999/aide-pkg-CodexBridge/releases)为准。
 
 ## Windows：解压后直接打开
 
 下载对应系统/架构的宿主安装包，**完整解压**，双击 **CodexBridgeManager.exe**。不要在 ZIP 内直接运行。
 
-安装包已包含宿主管理器、内嵌桥接程序，以及同版 `codex-bridge-0.4.5.zip` 插件包；无需克隆仓库或另找源码。需要插件工作台时，将这个插件 ZIP 导入 Aide 即可。宿主安装不下载仓库、不使用 PowerShell。
+安装包已包含宿主管理器、内嵌桥接程序，以及同版 `codex-bridge-0.4.6.zip` 插件包；无需克隆仓库或另找源码。需要插件工作台时，将这个插件 ZIP 导入 Aide 即可。宿主安装不下载仓库、不使用 PowerShell。
 
 macOS 打开包内的 **Codex Bridge Manager.app**；Linux 打开 **CodexBridgeManager**。运行桥接需要本机已有 **Node.js 18+** 和已登录的 **Codex CLI**；这两个第三方依赖及账号凭据不包含在发行包中，也不会被静默安装或修改。
 

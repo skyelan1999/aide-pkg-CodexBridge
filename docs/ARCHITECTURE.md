@@ -58,3 +58,12 @@ image viewing, apps and multi-agent tools. Aide remains responsible for executin
 advertised dynamic functions and reviewing their permissions. Unexpected native
 item events fail the request instead of being silently ignored. Passive message
 and reasoning events and advertised dynamic tool calls remain supported.
+
+## 0.4.6 token usage
+
+The adapter maps validated Codex thread counters to OpenAI-compatible usage.
+Input includes cached input and output includes reasoning. For a dynamic tool
+request, the adapter interrupts the ephemeral Codex turn and waits briefly for
+its usage notification before returning the tool call to Aide. Missing or
+invalid counters are omitted so Aide can mark its fallback estimate. SSE usage
+is sent only when requested with `stream_options.include_usage`.
