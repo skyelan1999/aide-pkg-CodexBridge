@@ -13,7 +13,7 @@ async function fixture(t, behavior = 'text', options = {}) {
           if (method === 'config/read') return { config: { mcp_servers: { private_service: {} } } };
           if (method === 'model/list') return { data: [{ id: 'available-model', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] }] };
           if (method === 'thread/start') { this.thread = params; return { thread: { id: 'isolated-' + instances.length } }; }
-          if (method === 'turn/interrupt' && behavior === 'tool_usage') {
+          if (method === 'turn/interrupt' && (behavior === 'tool_usage' || behavior.startsWith('multi_tool'))) {
             this.interrupt = params;
             setImmediate(() => {
               this.onEvent({ method: 'thread/tokenUsage/updated', params: { threadId: params.threadId, tokenUsage: { total: { inputTokens: 100, outputTokens: 20, totalTokens: 120, cachedInputTokens: 30, reasoningOutputTokens: 8 } } } });
@@ -27,6 +27,18 @@ async function fixture(t, behavior = 'text', options = {}) {
               if (behavior === 'hang') return;
               if (behavior === 'native') this.onEvent({ method: 'item/started', params: { item: { type: options.nativeKind || 'commandExecution' } } });
               if (behavior === 'crash') return this.onEvent({ method: 'bridge/error', error: new Error('child died') });
+              if (behavior.startsWith('multi_tool')) {
+                const common = { threadId: 'isolated-' + instances.length, turnId: 'turn-1', tool: 'lookup' };
+                const count = behavior === 'multi_tool_limit' ? 65 : 2;
+                for (let i = 0; i < count; i++) {
+                  const callId = behavior === 'multi_tool_duplicate' ? 'call-1' : 'call-' + (i + 1);
+                  const tool = behavior === 'multi_tool_unknown' && i === 1 ? 'unknown' : common.tool;
+                  const turnId = behavior === 'multi_tool_other_turn' && i === 1 ? 'turn-2' : common.turnId;
+                  const q = i === 0 ? 'one' : 'two';
+                  this.onEvent({ id: 100 + i, method: 'item/tool/call', params: { ...common, callId, tool, turnId, arguments: { q } } });
+                }
+                return;
+              }
               if (behavior === 'tool' || behavior === 'tool_usage') return this.onEvent({ id: 100, method: 'item/tool/call', params: { threadId: behavior === 'tool_usage' ? this.threadId || 'isolated-' + instances.length : undefined, turnId: behavior === 'tool_usage' ? 'turn-1' : undefined, tool: 'lookup', callId: 'call-1', arguments: { q: '中文' } } });
               if (behavior === 'usage' || behavior === 'invalid_usage') this.onEvent({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { inputTokens: 100, outputTokens: 20, totalTokens: behavior === 'usage' ? 120 : 999, cachedInputTokens: 30, reasoningOutputTokens: 8 } } } });
               if (behavior === 'retry') this.onEvent({ method: 'error', params: { willRetry: true, error: { message: 'Reconnecting' } } });
@@ -326,5 +338,43 @@ test('unexpected native execution items fail closed', async t => {
     const response = await f.post(body);
     assert.equal(response.status, 502, nativeKind);
     assert.match((await response.json()).error.message, /native Codex tools/i);
+  }
+});
+
+
+test('multiple dynamic tools are returned to Aide in order', async t => {
+  const f = await fixture(t, 'multi_tool');
+  const request = { ...body, tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }] };
+  const response = await f.post(request);
+  const result = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(result));
+  assert.equal(result.choices[0].finish_reason, 'tool_calls');
+  assert.deepEqual(result.choices[0].message.tool_calls.map(c => [c.id, c.function.name, JSON.parse(c.function.arguments).q]),
+    [['call-1', 'lookup', 'one'], ['call-2', 'lookup', 'two']]);
+  assert.deepEqual(f.instances[0].interrupt, { threadId: 'isolated-1', turnId: 'turn-1' });
+});
+
+test('multiple tool calls preserve order in streaming responses', async t => {
+  const f = await fixture(t, 'multi_tool');
+  const request = { ...body, stream: true, tools: [{ type: 'function', function: { name: 'lookup' } }] };
+  const response = await f.post(request);
+  assert.equal(response.status, 200);
+  const events = (await response.text()).split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
+  const calls = events.flatMap(e => e.choices?.[0]?.delta?.tool_calls || []);
+  assert.deepEqual(calls.map(c => [c.index, c.id, JSON.parse(c.function.arguments).q]), [[0, 'call-1', 'one'], [1, 'call-2', 'two']]);
+  assert.ok(events.some(e => e.choices?.[0]?.finish_reason === 'tool_calls'));
+});
+
+test('invalid multiple tool calls fail closed', async t => {
+  for (const [behavior, message] of [
+    ['multi_tool_duplicate', /duplicate/i],
+    ['multi_tool_unknown', /unknown/i],
+    ['multi_tool_other_turn', /another turn/i],
+    ['multi_tool_limit', /exceeds limits/i],
+  ]) {
+    const f = await fixture(t, behavior);
+    const response = await f.post({ ...body, tools: [{ type: 'function', function: { name: 'lookup' } }] });
+    assert.equal(response.status, 502, behavior);
+    assert.match((await response.json()).error.message, message);
   }
 });

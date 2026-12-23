@@ -14,7 +14,7 @@
 2. Acquire a concurrency slot or enqueue with cancellation and deadline. Overflow returns 429 + Retry-After.
 3. Spawn and initialize an independent app-server in a temporary directory, using the host account's Codex login.
 4. Read configured MCP names and disable them for the thread. Supply only Aide's declared dynamic functions, system/developer instructions and serialized conversation history.
-5. Convert text events to JSON or SSE; first function request becomes Aide tool_calls. Aide retains execution/approval ownership.
+5. Convert text events to JSON or SSE; function requests received in the same turn are returned in order as Aide tool_calls. The handoff rejects unknown tools, duplicate IDs and excessive arguments or calls. Aide retains execution and approval ownership.
 6. Return only a completed-turn success. Failed/interrupted turns and unsupported interactions are errors. Capacity retry is bounded to requests with no emitted text.
 7. Close the child on success, failure, timeout or client disconnection and release the slot. The CLI removes its temporary working directory on normal termination.
 

@@ -192,7 +192,8 @@ async function complete(rpc, body, tools, onText) {
     developerInstructions: instructions + (jsonObject ? '\nReturn the final answer as a valid JSON object only, without Markdown fences or commentary.' : ''),
   });
   return new Promise((resolve, reject) => {
-    let text = '', usage, handoff, handoffTimer;
+    let text = '', usage, handoff, handoffTimer, handoffTurn, handoffBytes = 0;
+    const handoffIds = new Set();
     const finishHandoff = () => {
       clearTimeout(handoffTimer);
       if (handoff) resolve({ ...handoff, ...(usage ? { usage } : {}) });
@@ -226,8 +227,25 @@ async function complete(rpc, body, tools, onText) {
       }
       if (msg.method === 'item/tool/call' && msg.id != null) {
         if (!tools.some(t => t.name === p.tool)) return reject(new BridgeError('Unknown dynamic tool requested'));
-        if (handoff) return reject(new BridgeError('Unexpected additional dynamic tool request'));
-        handoff = { text, toolCalls: [{ id: p.callId, type: 'function', function: { name: p.tool, arguments: JSON.stringify(p.arguments) } }] };
+        if (typeof p.callId !== 'string' || !p.callId || p.callId.length > 256 || handoffIds.has(p.callId)) {
+          return reject(new BridgeError('Invalid or duplicate dynamic tool call ID'));
+        }
+        let args;
+        try { args = JSON.stringify(p.arguments); }
+        catch { return reject(new BridgeError('Invalid dynamic tool arguments')); }
+        if (typeof args !== 'string') return reject(new BridgeError('Invalid dynamic tool arguments'));
+        handoffBytes += Buffer.byteLength(args);
+        if (handoffIds.size >= 64 || handoffBytes > 4 * 1024 * 1024) {
+          return reject(new BridgeError('Dynamic tool handoff exceeds limits'));
+        }
+        if (handoff && (!p.threadId || !p.turnId || p.threadId !== handoffTurn.threadId || p.turnId !== handoffTurn.turnId)) {
+          return reject(new BridgeError('Unexpected dynamic tool request from another turn'));
+        }
+        handoffIds.add(p.callId);
+        const call = { id: p.callId, type: 'function', function: { name: p.tool, arguments: args } };
+        if (handoff) { handoff.toolCalls.push(call); return; }
+        handoffTurn = { threadId: p.threadId, turnId: p.turnId };
+        handoff = { text, toolCalls: [call] };
         if (!p.threadId || !p.turnId) { usage = undefined; return finishHandoff(); }
         // Interrupt the pending Codex tool call. Codex emits its usage when the
         // turn stops; Aide remains responsible for executing the tool.
