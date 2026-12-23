@@ -16,6 +16,14 @@ jobs:
       matrix:
         os: [windows-2022, macos-15, ubuntu-22.04]
         node: [18, 24]
+        # macOS 15 repeatedly failed to allocate a runner for Node 18.
+        # Keep the Node 18 macOS check on the current macOS image.
+        exclude:
+          - os: macos-15
+            node: 18
+        include:
+          - os: macos-26
+            node: 18
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
