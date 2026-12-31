@@ -12,11 +12,14 @@ async function fixture(t, behavior = 'text', options = {}) {
         async call(method, params) {
           if (method === 'config/read') return { config: { mcp_servers: { private_service: {} } } };
           if (method === 'model/list') return { data: [{ id: 'available-model', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] }] };
-          if (method === 'thread/start') { this.thread = params; return { thread: { id: 'isolated-' + instances.length } }; }
+          if (method === 'thread/start') {
+            this.thread = params;
+            return { thread: { id: 'isolated-' + instances.length }, model: options.resolvedModel ?? params.model };
+          }
           if (method === 'turn/interrupt' && (behavior === 'tool_usage' || behavior.startsWith('multi_tool'))) {
             this.interrupt = params;
             setImmediate(() => {
-              this.onEvent({ method: 'thread/tokenUsage/updated', params: { threadId: params.threadId, tokenUsage: { total: { inputTokens: 100, outputTokens: 20, totalTokens: 120, cachedInputTokens: 30, reasoningOutputTokens: 8 } } } });
+              this.onEvent({ method: 'thread/tokenUsage/updated', params: { threadId: params.threadId, tokenUsage: { modelContextWindow: options.modelContextWindow, total: { inputTokens: 100, outputTokens: 20, totalTokens: 120, cachedInputTokens: 30, reasoningOutputTokens: 8 } } } });
               this.onEvent({ method: 'turn/completed', params: { threadId: params.threadId, turn: { status: 'interrupted' } } });
             });
             return {};
@@ -40,7 +43,7 @@ async function fixture(t, behavior = 'text', options = {}) {
                 return;
               }
               if (behavior === 'tool' || behavior === 'tool_usage') return this.onEvent({ id: 100, method: 'item/tool/call', params: { threadId: behavior === 'tool_usage' ? this.threadId || 'isolated-' + instances.length : undefined, turnId: behavior === 'tool_usage' ? 'turn-1' : undefined, tool: 'lookup', callId: 'call-1', arguments: { q: '中文' } } });
-              if (behavior === 'usage' || behavior === 'invalid_usage') this.onEvent({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { inputTokens: 100, outputTokens: 20, totalTokens: behavior === 'usage' ? 120 : 999, cachedInputTokens: 30, reasoningOutputTokens: 8 } } } });
+              if (behavior === 'usage' || behavior === 'invalid_usage') this.onEvent({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { modelContextWindow: options.modelContextWindow, total: { inputTokens: 100, outputTokens: 20, totalTokens: behavior === 'usage' ? 120 : 999, cachedInputTokens: 30, reasoningOutputTokens: 8 } } } });
               if (behavior === 'retry') this.onEvent({ method: 'error', params: { willRetry: true, error: { message: 'Reconnecting' } } });
               if (behavior === 'capacity_always' || (behavior === 'capacity_once' && instances.indexOf(rpc) === 0)) return this.onEvent({ method: 'error', params: { willRetry: false, error: { message: 'Selected model is at capacity. Please try a different model.' } } });
               if (behavior === 'partial_capacity') {
@@ -104,12 +107,32 @@ test('Codex usage is returned for text in JSON and requested SSE tails', async t
   assert.deepEqual(chunks.at(-1).choices, []);
   assert.doesNotMatch(await (await f.post({ ...body, stream: true })).text(), /"usage":/);
 });
+test('reject a different resolved model before starting a turn', async t => {
+  const f = await fixture(t, 'text', { resolvedModel: 'different-model' });
+  const response = await f.post(body);
+  assert.equal(response.status, 502);
+  assert.match((await response.json()).error.message, /resolved model/i);
+  assert.equal(f.instances[0].input, undefined);
+});
+
+test('forward the reported model context window only with valid usage', async t => {
+  const f = await fixture(t, 'usage', { modelContextWindow: 258400 });
+  const response = await f.post({ ...body, stream: true, stream_options: { include_usage: true } });
+  const events = (await response.text()).split('\n').filter(line => line.startsWith('data: {'));
+  assert.equal(JSON.parse(events.at(-1).slice(6)).usage.model_context_window, 258400);
+  for (const value of [0, -1, 1.5, '258400', Number.MAX_SAFE_INTEGER + 1]) {
+    const invalid = await fixture(t, 'usage', { modelContextWindow: value });
+    assert.equal((await (await invalid.post(body)).json()).usage.model_context_window, undefined);
+  }
+});
+
 test('tool handoff interrupts Codex and includes reported usage', async t => {
-  const f = await fixture(t, 'tool_usage');
+  const f = await fixture(t, 'tool_usage', { modelContextWindow: 258400 });
   const request = { ...body, tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }] };
   const response = await (await f.post(request)).json();
   assert.equal(response.choices[0].finish_reason, 'tool_calls');
   assert.equal(response.usage.total_tokens, 120);
+  assert.equal(response.usage.model_context_window, 258400);
   assert.deepEqual(f.instances[0].interrupt, { threadId: 'isolated-1', turnId: 'turn-1' });
   const stream = await (await f.post({ ...request, stream: true, stream_options: { include_usage: true } })).text();
   assert.match(stream, /"total_tokens":120/);

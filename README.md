@@ -54,6 +54,8 @@ Local management needs no pairing. Optional plugin controls and quota access use
 
 Text Chat Completions, SSE, dynamic tool handoff and bounded concurrency are supported. The bridge does not import desktop chats, execute Aide tools itself, support image/audio input or fabricate token usage. Codex sends selected text to its configured provider under the signed-in OS account; this is not offline inference or a credential sandbox.
 
+When Codex reports a resolved model, the bridge rejects a mismatch before starting the turn. Valid usage includes the reported context window as `usage.model_context_window` when available. The app-server turn accepts reasoning effort but has no per-turn output-token limit. Chat Completions token limits are not enforced by Codex Bridge.
+
 The plugin quota panel reads `account/rateLimits/read` only. Separate account buckets/windows show remaining percentage and reset time; missing or failed reads stay unavailable. This is shared account quota, not currency balance. The development host's real quota fetch was unavailable in the preceding acceptance; no real-account quota success is implied by synthetic screenshots or CI. No reset credits are consumed.
 
 Keys are not model-tool results. Native model-key access requires the owner setup window. Plugin pairing stores permission-restricted private client state outside ordinary settings; it is not claimed to be encrypted against same-account programs. No automatic provider overwrite, account login, firewall change, startup task or dependency install.

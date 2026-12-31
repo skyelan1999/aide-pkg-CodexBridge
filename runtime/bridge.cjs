@@ -18,12 +18,14 @@ class BridgeError extends Error {
 
 // Codex reports input (including cached input) and output (including reasoning)
 // for the ephemeral thread. Omit incomplete counters so Aide can estimate them.
-function completionUsage(value) {
+function completionUsage(tokenUsage) {
+  const { total: value, modelContextWindow } = tokenUsage || {};
   const count = n => Number.isSafeInteger(n) && n >= 0;
   if (!value || !count(value.inputTokens) || value.inputTokens === 0 ||
       !count(value.outputTokens) || !count(value.totalTokens) ||
       value.totalTokens !== value.inputTokens + value.outputTokens) return undefined;
   const usage = { prompt_tokens: value.inputTokens, completion_tokens: value.outputTokens, total_tokens: value.totalTokens };
+  if (count(modelContextWindow) && modelContextWindow > 0) usage.model_context_window = modelContextWindow;
   if (count(value.cachedInputTokens) && value.cachedInputTokens <= value.inputTokens)
     usage.prompt_tokens_details = { cached_tokens: value.cachedInputTokens };
   if (count(value.reasoningOutputTokens) && value.reasoningOutputTokens <= value.outputTokens)
@@ -178,7 +180,7 @@ async function complete(rpc, body, tools, onText) {
   for (const name of Object.keys(settings?.config?.mcp_servers || {})) config[`mcp_servers.${name}.enabled`] = false;
   const instructions = body.messages.filter(m => ['system', 'developer'].includes(m.role)).map(m => m.content || '').join('\n\n');
   const jsonObject = body.response_format?.type === 'json_object';
-  const { thread } = await rpc.call('thread/start', {
+  const { thread, model: resolvedModel } = await rpc.call('thread/start', {
     model: body.model, ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only',
     environments: [], dynamicTools: tools,
     config,
@@ -191,6 +193,9 @@ async function complete(rpc, body, tools, onText) {
     ].join(' '),
     developerInstructions: instructions + (jsonObject ? '\nReturn the final answer as a valid JSON object only, without Markdown fences or commentary.' : ''),
   });
+  if (resolvedModel != null && resolvedModel !== body.model) {
+    throw new BridgeError('Codex resolved model differs from the requested model');
+  }
   return new Promise((resolve, reject) => {
     let text = '', usage, handoff, handoffTimer, handoffTurn, handoffBytes = 0;
     const handoffIds = new Set();
@@ -208,7 +213,7 @@ async function complete(rpc, body, tools, onText) {
         if (!passive.includes(p.item?.type)) return reject(new BridgeError('Native Codex tools are disabled for Aide requests'));
       }
       if (msg.method === 'thread/tokenUsage/updated') {
-        usage = completionUsage(p.tokenUsage?.total) || usage;
+        usage = completionUsage(p.tokenUsage) || usage;
         return;
       }
       if (msg.method === 'bridge/error') {
